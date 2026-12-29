@@ -138,17 +138,17 @@ class GrokIndicator extends PanelMenu.Button {
     }
 
     _saveTokens(data) {
-        this._settings.set_string('access_token', data.access_token);
+        this._settings.set_string('access-token', data.access_token);
         if (data.refresh_token)
-            this._settings.set_string('refresh_token', data.refresh_token);
+            this._settings.set_string('refresh-token', data.refresh_token);
         if (data.expires_in) {
             const exp = new Date(Date.now() + data.expires_in * 1000).toISOString();
-            this._settings.set_string('expires_at', exp);
+            this._settings.set_string('expires-at', exp);
         }
     }
 
     _refreshToken(callback) {
-        const rt = this._settings.get_string('refresh_token');
+        const rt = this._settings.get_string('refresh-token');
         if (!rt) {
             callback(null);
             return;
@@ -199,8 +199,8 @@ class GrokIndicator extends PanelMenu.Button {
             return;
         }
 
-        const access = this._settings.get_string('access_token');
-        const expires = this._settings.get_string('expires_at');
+        const access = this._settings.get_string('access-token');
+        const expires = this._settings.get_string('expires-at');
         const needsRefresh = !access || (expires && Date.now() > new Date(expires).getTime() - 60000);
 
         if (needsRefresh) {
