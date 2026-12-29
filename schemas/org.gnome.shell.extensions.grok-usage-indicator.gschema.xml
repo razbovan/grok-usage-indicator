@@ -1,10 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
   <schema id="org.gnome.shell.extensions.grok-usage-indicator" path="/org/gnome/shell/extensions/grok-usage-indicator/">
+    <key name="access_token" type="s">
+      <default>''</default>
+      <summary>Access token</summary>
+      <description>Current access token</description>
+    </key>
+    <key name="refresh_token" type="s">
+      <default>''</default>
+      <summary>Refresh token</summary>
+      <description>Refresh token for automatic renewal</description>
+    </key>
+    <key name="expires_at" type="s">
+      <default>''</default>
+      <summary>Token expiry</summary>
+      <description>ISO timestamp when access token expires</description>
+    </key>
     <key name="token" type="s">
       <default>''</default>
-      <summary>Grok access token</summary>
-      <description>Bearer token (the "key" field from ~/.grok/auth.json). Leave empty to auto-read from the file if it exists.</description>
+      <summary>Manual token override</summary>
+      <description>Optional manual access token (overrides auto login)</description>
     </key>
   </schema>
 </schemalist>
