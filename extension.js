@@ -10,10 +10,11 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const BILLING_URL = 'https://cli-chat-proxy.grok.com/v1/billing?format=credits';
+const DEVICE_URL = 'https://auth.x.ai/oauth2/device/code';
 const TOKEN_URL = 'https://auth.x.ai/oauth2/token';
-const DEFAULT_CLIENT_ID = 'b1a00492-073a-47ea-816f-4c329264a828';
-const REFRESH_INTERVAL_SEC = 180; // 3 minutes
-const AUTH_FILE = GLib.get_home_dir() + '/.grok/auth.json';
+const CLIENT_ID = 'b1a00492-073a-47ea-816f-4c329264a828';
+const SCOPE = 'openid profile email offline_access grok-cli:access api:access';
+const REFRESH_INTERVAL_SEC = 180;
 
 const GrokIndicator = GObject.registerClass(
 class GrokIndicator extends PanelMenu.Button {
@@ -22,7 +23,6 @@ class GrokIndicator extends PanelMenu.Button {
         this._extension = extension;
         this._settings = extension.getSettings();
         this._session = new Soup.Session();
-        this._authEntry = null;
 
         this._label = new St.Label({
             text: 'Grok',
@@ -41,6 +41,10 @@ class GrokIndicator extends PanelMenu.Button {
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
+        let loginItem = new PopupMenu.PopupMenuItem('Login (one time)');
+        loginItem.connect('activate', () => this._startDeviceLogin());
+        this.menu.addMenuItem(loginItem);
+
         let openItem = new PopupMenu.PopupMenuItem('Open grok.com/dashboard');
         openItem.connect('activate', () => {
             Gio.AppInfo.launch_default_for_uri('https://grok.com/dashboard', null);
@@ -50,83 +54,117 @@ class GrokIndicator extends PanelMenu.Button {
         let refreshItem = new PopupMenu.PopupMenuItem('Refresh now');
         refreshItem.connect('activate', () => this._refresh());
         this.menu.addMenuItem(refreshItem);
-
-        let settingsItem = new PopupMenu.PopupMenuItem('Set Token / Settings…');
-        settingsItem.connect('activate', () => this._openSettings());
-        this.menu.addMenuItem(settingsItem);
     }
 
-    _loadAuthEntry() {
-        try {
-            const file = Gio.File.new_for_path(AUTH_FILE);
-            if (!file.query_exists(null)) return null;
-            const [ok, contents] = file.load_contents(null);
-            if (!ok) return null;
-            const data = JSON.parse(new TextDecoder().decode(contents));
-            for (const entry of Object.values(data)) {
-                if (entry && entry.key) {
-                    this._authEntry = entry;
-                    return entry;
-                }
-            }
-        } catch (e) {
-            // ignore
-        }
-        return null;
-    }
+    _postForm(url, params, callback) {
+        const body = Object.entries(params)
+            .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+            .join('&');
 
-    _getToken() {
-        const manual = this._settings.get_string('token').trim();
-        if (manual) return manual;
-
-        const entry = this._loadAuthEntry();
-        return entry ? entry.key : null;
-    }
-
-    _isExpired(entry) {
-        if (!entry || !entry.expires_at) return false;
-        try {
-            const exp = new Date(entry.expires_at).getTime();
-            return Date.now() > exp - 60_000; // refresh 1 min early
-        } catch (_) {
-            return false;
-        }
-    }
-
-    _refreshToken(callback) {
-        const entry = this._authEntry || this._loadAuthEntry();
-        if (!entry || !entry.refresh_token) {
-            callback(null);
-            return;
-        }
-
-        const clientId = entry.oidc_client_id || DEFAULT_CLIENT_ID;
-        const body = `grant_type=refresh_token&client_id=${encodeURIComponent(clientId)}&refresh_token=${encodeURIComponent(entry.refresh_token)}`;
-
-        const message = Soup.Message.new('POST', TOKEN_URL);
+        const message = Soup.Message.new('POST', url);
         message.set_request_body_from_bytes('application/x-www-form-urlencoded', new GLib.Bytes(body));
 
         this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, null, (session, res) => {
             try {
                 const bytes = this._session.send_and_read_finish(res);
                 const text = new TextDecoder().decode(bytes.get_data());
-                const data = JSON.parse(text);
-                if (data.access_token) {
-                    // Update in-memory entry
-                    entry.key = data.access_token;
-                    if (data.refresh_token) entry.refresh_token = data.refresh_token;
-                    if (data.expires_in) {
-                        const exp = new Date(Date.now() + data.expires_in * 1000);
-                        entry.expires_at = exp.toISOString();
-                    }
-                    this._authEntry = entry;
-                    callback(data.access_token);
+                callback(JSON.parse(text));
+            } catch (e) {
+                callback(null);
+            }
+        });
+    }
+
+    _startDeviceLogin() {
+        this._infoItem.label.text = 'Requesting login code…';
+
+        this._postForm(DEVICE_URL, {
+            client_id: CLIENT_ID,
+            scope: SCOPE,
+        }, data => {
+            if (!data || !data.user_code || !data.device_code) {
+                this._infoItem.label.text = 'Failed to start login';
+                return;
+            }
+
+            const code = data.user_code;
+            const uri = data.verification_uri_complete || data.verification_uri;
+            const deviceCode = data.device_code;
+            const interval = (data.interval || 5) * 1000;
+
+            this._infoItem.label.text = `Code: ${code} (opened browser)`;
+            Gio.AppInfo.launch_default_for_uri(uri, null);
+            Main.notify('Grok Indicator', `Login code: ${code}\nBrowser opened`);
+
+            this._pollDevice(deviceCode, interval);
+        });
+    }
+
+    _pollDevice(deviceCode, interval) {
+        const poll = () => {
+            this._postForm(TOKEN_URL, {
+                grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+                client_id: CLIENT_ID,
+                device_code: deviceCode,
+            }, data => {
+                if (!data) {
+                    this._infoItem.label.text = 'Login failed';
                     return;
                 }
-            } catch (e) {
-                // ignore
-            }
+                if (data.error === 'authorization_pending') {
+                    GLib.timeout_add(GLib.PRIORITY_DEFAULT, interval, () => {
+                        poll();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                    return;
+                }
+                if (data.error === 'slow_down') {
+                    GLib.timeout_add(GLib.PRIORITY_DEFAULT, interval + 5000, () => {
+                        poll();
+                        return GLib.SOURCE_REMOVE;
+                    });
+                    return;
+                }
+                if (data.access_token) {
+                    this._saveTokens(data);
+                    Main.notify('Grok Indicator', 'Logged in successfully');
+                    this._refresh();
+                    return;
+                }
+                this._infoItem.label.text = data.error || 'Login failed';
+            });
+        };
+        poll();
+    }
+
+    _saveTokens(data) {
+        this._settings.set_string('access_token', data.access_token);
+        if (data.refresh_token)
+            this._settings.set_string('refresh_token', data.refresh_token);
+        if (data.expires_in) {
+            const exp = new Date(Date.now() + data.expires_in * 1000).toISOString();
+            this._settings.set_string('expires_at', exp);
+        }
+    }
+
+    _refreshToken(callback) {
+        const rt = this._settings.get_string('refresh_token');
+        if (!rt) {
             callback(null);
+            return;
+        }
+
+        this._postForm(TOKEN_URL, {
+            grant_type: 'refresh_token',
+            client_id: CLIENT_ID,
+            refresh_token: rt,
+        }, data => {
+            if (data && data.access_token) {
+                this._saveTokens(data);
+                callback(data.access_token);
+            } else {
+                callback(null);
+            }
         });
     }
 
@@ -141,7 +179,6 @@ class GrokIndicator extends PanelMenu.Button {
                 const bytes = this._session.send_and_read_finish(res);
                 const text = new TextDecoder().decode(bytes.get_data());
                 const data = JSON.parse(text);
-
                 const config = data.config || data;
                 let percent = config.creditUsagePercent;
                 if (typeof percent === 'number') {
@@ -150,10 +187,8 @@ class GrokIndicator extends PanelMenu.Button {
                     this._updateDisplay(Math.round(percent), resetsAt, null);
                     return;
                 }
-            } catch (e) {
-                // fall through
-            }
-            this._updateDisplay(null, null, 'Failed to fetch (token may be expired)');
+            } catch (e) {}
+            this._updateDisplay(null, null, 'Failed to fetch');
         });
     }
 
@@ -164,27 +199,25 @@ class GrokIndicator extends PanelMenu.Button {
             return;
         }
 
-        const entry = this._loadAuthEntry();
-        if (!entry) {
-            this._updateDisplay(null, null, 'No auth. Run: grok login');
-            return;
-        }
+        const access = this._settings.get_string('access_token');
+        const expires = this._settings.get_string('expires_at');
+        const needsRefresh = !access || (expires && Date.now() > new Date(expires).getTime() - 60000);
 
-        if (this._isExpired(entry) && entry.refresh_token) {
+        if (needsRefresh) {
             this._refreshToken(newToken => {
                 if (newToken) {
                     this._fetchUsage(newToken);
                 } else {
-                    this._updateDisplay(null, null, 'Refresh failed. Run: grok login');
+                    this._updateDisplay(null, null, 'Not logged in. Click Login');
                 }
             });
         } else {
-            this._fetchUsage(entry.key);
+            this._fetchUsage(access);
         }
     }
 
     _updateDisplay(percent, resetsAt, error) {
-        if (error || percent === null || percent === undefined) {
+        if (error || percent == null) {
             this._label.text = 'Grok';
             this._label.remove_style_class_name('high');
             this._label.remove_style_class_name('medium');
@@ -201,52 +234,12 @@ class GrokIndicator extends PanelMenu.Button {
         let info = `Weekly: ${percent}% used`;
         if (resetsAt) {
             try {
-                const d = new Date(resetsAt);
-                info += ` • Resets ${d.toLocaleString()}`;
+                info += ` • Resets ${new Date(resetsAt).toLocaleString()}`;
             } catch (_) {
                 info += ` • Resets ${resetsAt}`;
             }
         }
         this._infoItem.label.text = info;
-    }
-
-    _openSettings() {
-        const dialog = new St.BoxLayout({
-            vertical: true,
-            style_class: 'grok-settings-dialog',
-        });
-
-        const label = new St.Label({
-            text: 'Optional: paste access token.\nLeave empty to use ~/.grok/auth.json (with auto-refresh).',
-        });
-        dialog.add_child(label);
-
-        const entry = new St.Entry({
-            text: this._settings.get_string('token'),
-            hint_text: 'leave empty for auto',
-            style_class: 'grok-token-entry',
-        });
-        dialog.add_child(entry);
-
-        const saveBtn = new St.Button({
-            label: 'Save & Refresh',
-            style_class: 'button',
-        });
-        saveBtn.connect('clicked', () => {
-            this._settings.set_string('token', entry.get_text().trim());
-            Main.notify('Grok Indicator', 'Saved. Refreshing…');
-            this._refresh();
-            dialog.destroy();
-        });
-        dialog.add_child(saveBtn);
-
-        const actor = new St.Widget({ style_class: 'modal-dialog' });
-        actor.add_child(dialog);
-        Main.uiGroup.add_child(actor);
-        actor.set_position(
-            (global.stage.width - 500) / 2,
-            (global.stage.height - 200) / 2
-        );
     }
 });
 
