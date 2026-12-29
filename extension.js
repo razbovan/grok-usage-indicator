@@ -10,6 +10,8 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const BILLING_URL = 'https://cli-chat-proxy.grok.com/v1/billing?format=credits';
+const TOKEN_URL = 'https://auth.x.ai/oauth2/token';
+const DEFAULT_CLIENT_ID = 'b1a00492-073a-47ea-816f-4c329264a828';
 const REFRESH_INTERVAL_SEC = 180; // 3 minutes
 const AUTH_FILE = GLib.get_home_dir() + '/.grok/auth.json';
 
@@ -20,6 +22,7 @@ class GrokIndicator extends PanelMenu.Button {
         this._extension = extension;
         this._settings = extension.getSettings();
         this._session = new Soup.Session();
+        this._authEntry = null;
 
         this._label = new St.Label({
             text: 'Grok',
@@ -33,46 +36,37 @@ class GrokIndicator extends PanelMenu.Button {
     }
 
     _buildMenu() {
-        // Info section
         this._infoItem = new PopupMenu.PopupMenuItem('Loading…', { reactive: false });
         this.menu.addMenuItem(this._infoItem);
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
-        // Open dashboard
         let openItem = new PopupMenu.PopupMenuItem('Open grok.com/dashboard');
         openItem.connect('activate', () => {
             Gio.AppInfo.launch_default_for_uri('https://grok.com/dashboard', null);
         });
         this.menu.addMenuItem(openItem);
 
-        // Refresh
         let refreshItem = new PopupMenu.PopupMenuItem('Refresh now');
         refreshItem.connect('activate', () => this._refresh());
         this.menu.addMenuItem(refreshItem);
 
-        // Settings
         let settingsItem = new PopupMenu.PopupMenuItem('Set Token / Settings…');
         settingsItem.connect('activate', () => this._openSettings());
         this.menu.addMenuItem(settingsItem);
     }
 
-    _getToken() {
-        // 1. Manual token from settings
-        const manual = this._settings.get_string('token').trim();
-        if (manual) return manual;
-
-        // 2. Auto from ~/.grok/auth.json
+    _loadAuthEntry() {
         try {
             const file = Gio.File.new_for_path(AUTH_FILE);
-            if (file.query_exists(null)) {
-                const [ok, contents] = file.load_contents(null);
-                if (ok) {
-                    const data = JSON.parse(new TextDecoder().decode(contents));
-                    // Find first entry with "key"
-                    for (const scope of Object.values(data)) {
-                        if (scope && scope.key) return scope.key;
-                    }
+            if (!file.query_exists(null)) return null;
+            const [ok, contents] = file.load_contents(null);
+            if (!ok) return null;
+            const data = JSON.parse(new TextDecoder().decode(contents));
+            for (const entry of Object.values(data)) {
+                if (entry && entry.key) {
+                    this._authEntry = entry;
+                    return entry;
                 }
             }
         } catch (e) {
@@ -81,13 +75,62 @@ class GrokIndicator extends PanelMenu.Button {
         return null;
     }
 
-    _refresh() {
-        const token = this._getToken();
-        if (!token) {
-            this._updateDisplay(null, null, 'No token. Open menu → Set Token…');
+    _getToken() {
+        const manual = this._settings.get_string('token').trim();
+        if (manual) return manual;
+
+        const entry = this._loadAuthEntry();
+        return entry ? entry.key : null;
+    }
+
+    _isExpired(entry) {
+        if (!entry || !entry.expires_at) return false;
+        try {
+            const exp = new Date(entry.expires_at).getTime();
+            return Date.now() > exp - 60_000; // refresh 1 min early
+        } catch (_) {
+            return false;
+        }
+    }
+
+    _refreshToken(callback) {
+        const entry = this._authEntry || this._loadAuthEntry();
+        if (!entry || !entry.refresh_token) {
+            callback(null);
             return;
         }
 
+        const clientId = entry.oidc_client_id || DEFAULT_CLIENT_ID;
+        const body = `grant_type=refresh_token&client_id=${encodeURIComponent(clientId)}&refresh_token=${encodeURIComponent(entry.refresh_token)}`;
+
+        const message = Soup.Message.new('POST', TOKEN_URL);
+        message.set_request_body_from_bytes('application/x-www-form-urlencoded', new GLib.Bytes(body));
+
+        this._session.send_and_read_async(message, GLib.PRIORITY_DEFAULT, null, (session, res) => {
+            try {
+                const bytes = this._session.send_and_read_finish(res);
+                const text = new TextDecoder().decode(bytes.get_data());
+                const data = JSON.parse(text);
+                if (data.access_token) {
+                    // Update in-memory entry
+                    entry.key = data.access_token;
+                    if (data.refresh_token) entry.refresh_token = data.refresh_token;
+                    if (data.expires_in) {
+                        const exp = new Date(Date.now() + data.expires_in * 1000);
+                        entry.expires_at = exp.toISOString();
+                    }
+                    this._authEntry = entry;
+                    callback(data.access_token);
+                    return;
+                }
+            } catch (e) {
+                // ignore
+            }
+            callback(null);
+        });
+    }
+
+    _fetchUsage(token) {
         const message = Soup.Message.new('GET', BILLING_URL);
         message.request_headers.append('Authorization', `Bearer ${token}`);
         message.request_headers.append('X-XAI-Token-Auth', 'xai-grok-cli');
@@ -102,16 +145,42 @@ class GrokIndicator extends PanelMenu.Button {
                 const config = data.config || data;
                 let percent = config.creditUsagePercent;
                 if (typeof percent === 'number') {
-                    if (percent <= 1) percent = percent * 100; // fraction to percent
+                    if (percent <= 1) percent = percent * 100;
                     const resetsAt = config.currentPeriod?.end || null;
                     this._updateDisplay(Math.round(percent), resetsAt, null);
                     return;
                 }
             } catch (e) {
-                // parse / network error
+                // fall through
             }
-            this._updateDisplay(null, null, 'Failed to fetch (check token)');
+            this._updateDisplay(null, null, 'Failed to fetch (token may be expired)');
         });
+    }
+
+    _refresh() {
+        const manual = this._settings.get_string('token').trim();
+        if (manual) {
+            this._fetchUsage(manual);
+            return;
+        }
+
+        const entry = this._loadAuthEntry();
+        if (!entry) {
+            this._updateDisplay(null, null, 'No auth. Run: grok login');
+            return;
+        }
+
+        if (this._isExpired(entry) && entry.refresh_token) {
+            this._refreshToken(newToken => {
+                if (newToken) {
+                    this._fetchUsage(newToken);
+                } else {
+                    this._updateDisplay(null, null, 'Refresh failed. Run: grok login');
+                }
+            });
+        } else {
+            this._fetchUsage(entry.key);
+        }
     }
 
     _updateDisplay(percent, resetsAt, error) {
@@ -148,13 +217,13 @@ class GrokIndicator extends PanelMenu.Button {
         });
 
         const label = new St.Label({
-            text: 'Paste your Grok access token (the "key" from ~/.grok/auth.json).\nAfter one paste it updates automatically every 3 minutes.\nLeave empty to auto-read from ~/.grok/auth.json if it exists.',
+            text: 'Optional: paste access token.\nLeave empty to use ~/.grok/auth.json (with auto-refresh).',
         });
         dialog.add_child(label);
 
         const entry = new St.Entry({
             text: this._settings.get_string('token'),
-            hint_text: 'eyJhbGciOi... or leave empty',
+            hint_text: 'leave empty for auto',
             style_class: 'grok-token-entry',
         });
         dialog.add_child(entry);
@@ -165,13 +234,12 @@ class GrokIndicator extends PanelMenu.Button {
         });
         saveBtn.connect('clicked', () => {
             this._settings.set_string('token', entry.get_text().trim());
-            Main.notify('Grok Indicator', 'Token saved. Refreshing…');
+            Main.notify('Grok Indicator', 'Saved. Refreshing…');
             this._refresh();
             dialog.destroy();
         });
         dialog.add_child(saveBtn);
 
-        // Show as a modal-like popup (simple approach)
         const actor = new St.Widget({ style_class: 'modal-dialog' });
         actor.add_child(dialog);
         Main.uiGroup.add_child(actor);
@@ -179,7 +247,6 @@ class GrokIndicator extends PanelMenu.Button {
             (global.stage.width - 500) / 2,
             (global.stage.height - 200) / 2
         );
-        // Auto-close on click outside is hard; user can click Save
     }
 });
 
