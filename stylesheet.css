@@ -1,0 +1,13 @@
+.grok-indicator-label {
+    font-weight: bold;
+    padding: 0 4px;
+}
+.grok-indicator-label.high { color: #e01b24; }
+.grok-indicator-label.medium { color: #f5c211; }
+.grok-settings-dialog {
+    padding: 16px;
+    spacing: 8px;
+}
+.grok-token-entry {
+    min-width: 400px;
+}

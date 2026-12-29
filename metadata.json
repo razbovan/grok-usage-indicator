@@ -1,0 +1,9 @@
+{
+  "uuid": "grok-usage-indicator@oldoldi",
+  "name": "Grok Usage Indicator",
+  "description": "Shows live SuperGrok / Grok weekly usage percentage in the top panel. Enter your token once in the menu Settings — then it updates automatically. Supports GNOME 49+ (Ubuntu 25.10/26.04).",
+  "shell-version": ["49", "50", "51"],
+  "version": 2,
+  "url": "https://grok.com/dashboard",
+  "settings-schema": "org.gnome.shell.extensions.grok-usage-indicator"
+}

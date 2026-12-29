@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.grok-usage-indicator" path="/org/gnome/shell/extensions/grok-usage-indicator/">
+    <key name="token" type="s">
+      <default>''</default>
+      <summary>Grok access token</summary>
+      <description>Bearer token (the "key" field from ~/.grok/auth.json). Leave empty to auto-read from the file if it exists.</description>
+    </key>
+  </schema>
+</schemalist>
