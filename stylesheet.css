@@ -1,13 +1,20 @@
 .grok-indicator-label {
-    font-weight: bold;
-    padding: 0 4px;
+    font-weight: 600;
+    font-size: 12px;
+    padding: 0 6px;
+    font-variant-numeric: tabular-nums;
 }
-.grok-indicator-label.high { color: #e01b24; }
-.grok-indicator-label.medium { color: #f5c211; }
-.grok-settings-dialog {
-    padding: 16px;
-    spacing: 8px;
+.grok-indicator-label.high {
+    color: #e01b24;
 }
-.grok-token-entry {
-    min-width: 400px;
+.grok-indicator-label.medium {
+    color: #f5c211;
+}
+.grok-menu-info {
+    font-size: 13px;
+    padding: 4px 0;
+}
+.grok-menu-sub {
+    color: #888;
+    font-size: 11px;
 }
