@@ -36,8 +36,13 @@ class GrokIndicator extends PanelMenu.Button {
     }
 
     _buildMenu() {
-        this._infoItem = new PopupMenu.PopupMenuItem('Loading…', { reactive: false });
+        this._infoItem = new PopupMenu.PopupMenuItem('', { reactive: false });
+        this._infoItem.label.style_class = 'grok-menu-info';
         this.menu.addMenuItem(this._infoItem);
+
+        this._subItem = new PopupMenu.PopupMenuItem('', { reactive: false });
+        this._subItem.label.style_class = 'grok-menu-sub';
+        this.menu.addMenuItem(this._subItem);
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
 
@@ -45,7 +50,7 @@ class GrokIndicator extends PanelMenu.Button {
         loginItem.connect('activate', () => this._startDeviceLogin());
         this.menu.addMenuItem(loginItem);
 
-        let openItem = new PopupMenu.PopupMenuItem('Open grok.com/dashboard');
+        let openItem = new PopupMenu.PopupMenuItem('Open Dashboard');
         openItem.connect('activate', () => {
             Gio.AppInfo.launch_default_for_uri('https://grok.com/dashboard', null);
         });
@@ -77,6 +82,7 @@ class GrokIndicator extends PanelMenu.Button {
 
     _startDeviceLogin() {
         this._infoItem.label.text = 'Requesting login code…';
+        this._subItem.label.text = '';
 
         this._postForm(DEVICE_URL, {
             client_id: CLIENT_ID,
@@ -92,9 +98,10 @@ class GrokIndicator extends PanelMenu.Button {
             const deviceCode = data.device_code;
             const interval = (data.interval || 5) * 1000;
 
-            this._infoItem.label.text = `Code: ${code} (opened browser)`;
+            this._infoItem.label.text = `Login code: ${code}`;
+            this._subItem.label.text = 'Browser opened — finish sign-in there';
             Gio.AppInfo.launch_default_for_uri(uri, null);
-            Main.notify('Grok Indicator', `Login code: ${code}\nBrowser opened`);
+            Main.notify('Grok Indicator', `Login code: ${code}`);
 
             this._pollDevice(deviceCode, interval);
         });
@@ -208,7 +215,7 @@ class GrokIndicator extends PanelMenu.Button {
                 if (newToken) {
                     this._fetchUsage(newToken);
                 } else {
-                    this._updateDisplay(null, null, 'Not logged in. Click Login');
+                    this._updateDisplay(null, null, 'Not logged in');
                 }
             });
         } else {
@@ -222,6 +229,7 @@ class GrokIndicator extends PanelMenu.Button {
             this._label.remove_style_class_name('high');
             this._label.remove_style_class_name('medium');
             this._infoItem.label.text = error || 'No data';
+            this._subItem.label.text = '';
             return;
         }
 
@@ -231,15 +239,16 @@ class GrokIndicator extends PanelMenu.Button {
         if (percent >= 90) this._label.add_style_class_name('high');
         else if (percent >= 70) this._label.add_style_class_name('medium');
 
-        let info = `Weekly: ${percent}% used`;
+        this._infoItem.label.text = `Grok   ${percent}% weekly`;
+        let sub = '';
         if (resetsAt) {
             try {
-                info += ` • Resets ${new Date(resetsAt).toLocaleString()}`;
+                sub = `Resets ${new Date(resetsAt).toLocaleString()}`;
             } catch (_) {
-                info += ` • Resets ${resetsAt}`;
+                sub = `Resets ${resetsAt}`;
             }
         }
-        this._infoItem.label.text = info;
+        this._subItem.label.text = sub;
     }
 });
 
